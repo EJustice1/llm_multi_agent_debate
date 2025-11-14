@@ -1,7 +1,15 @@
 import json
-import openai
+from openai import OpenAI
 import random
+import os
 from tqdm import tqdm
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
+
+# Set OpenAI API key from environment
+client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 def parse_bullets(sentence):
     bullets_preprocess = sentence.split("\n")
@@ -32,7 +40,6 @@ def construct_message(agents, idx, person, final=False):
     if len(agents) == 0:
         return {"role": "user", "content": "Closely examine your biography and provide an updated bullet point biography."}
 
-
     for i, agent in enumerate(agents):
         agent_response = agent[idx]["content"]
         response = "\n\n Agent response: ```{}```".format(agent_response)
@@ -48,7 +55,7 @@ def construct_message(agents, idx, person, final=False):
 
 
 def construct_assistant_message(completion):
-    content = completion["choices"][0]["message"]["content"]
+    content = completion.choices[0].message.content
     return {"role": "assistant", "content": content}
 
 
@@ -61,8 +68,8 @@ if __name__ == "__main__":
     random.seed(1)
     random.shuffle(people)
 
-    agents = 3
-    rounds = 2
+    agents = 1
+    rounds = 1
 
     # Token monitoring variables
     total_prompt_tokens = 0
@@ -71,7 +78,6 @@ if __name__ == "__main__":
     api_calls = 0
 
     generated_description = {}
-
 
     for person in tqdm(people[:40]):
         agent_contexts = [[{"role": "user", "content": "Give a bullet point biography of {} highlighting their contributions and achievements as a computer scientist, with each fact separated with a new line character. ".format(person)}] for agent in range(agents)]
@@ -89,29 +95,33 @@ if __name__ == "__main__":
                     agent_context.append(message)
 
                 try:
-                    completion = openai.ChatCompletion.create(
-                              model="gpt-3.5-turbo-0301",
-                              messages=agent_context,
-                              n=1)
-                except:
-                    completion = openai.ChatCompletion.create(
-                              model="gpt-3.5-turbo-0301",
-                              messages=agent_context,
-                              n=1)
+                    completion = client.chat.completions.create(
+                        model="gpt-4o-mini",
+                        messages=agent_context,
+                        n=1
+                    )
+                except Exception as e:
+                    print(f"Error: {e}, retrying...")
+                    import time
+                    time.sleep(5)
+                    completion = client.chat.completions.create(
+                        model="gpt-4o-mini",
+                        messages=agent_context,
+                        n=1
+                    )
 
-                # Track token usage
-                usage = completion.get('usage', {})
-                if usage:
-                    total_prompt_tokens += usage.get('prompt_tokens', 0)
-                    total_completion_tokens += usage.get('completion_tokens', 0)
-                    total_tokens += usage.get('total_tokens', 0)
+                # Track token usage (new format uses attributes)
+                if completion.usage:
+                    total_prompt_tokens += completion.usage.prompt_tokens
+                    total_completion_tokens += completion.usage.completion_tokens
+                    total_tokens += completion.usage.total_tokens
                     api_calls += 1
 
                 print(completion)
                 assistant_message = construct_assistant_message(completion)
                 agent_context.append(assistant_message)
 
-            bullets = parse_bullets(completion["choices"][0]['message']['content'])
+            bullets = parse_bullets(completion.choices[0].message.content)
 
             # The LM just doesn't know this person so no need to create debates
             if len(bullets) == 1:
@@ -124,13 +134,16 @@ if __name__ == "__main__":
     print("TOKEN USAGE SUMMARY")
     print("="*50)
     print(f"Total API calls: {api_calls}")
-    print(f"Total prompt tokens: {total_prompt_tokens","}")
-    print(f"Total completion tokens: {total_completion_tokens","}")
-    print(f"Total tokens used: {total_tokens","}")
+    print(f"Total prompt tokens: {total_prompt_tokens:,}")
+    print(f"Total completion tokens: {total_completion_tokens:,}")
+    print(f"Total tokens used: {total_tokens:,}")
     if api_calls > 0:
-        print(f"Average tokens per call: {total_tokens/api_calls".1f"}")
-        print(f"Estimated cost (GPT-3.5-turbo): ${total_tokens * 0.002 / 1000".4f"}")
+        print(f"Average tokens per call: {total_tokens/api_calls:.1f}")
+        # GPT-4o-mini pricing: $0.150 per 1M input tokens, $0.600 per 1M output tokens
+        input_cost = total_prompt_tokens * 0.150 / 1_000_000
+        output_cost = total_completion_tokens * 0.600 / 1_000_000
+        total_cost = input_cost + output_cost
+        print(f"Estimated cost (GPT-4o-mini): ${total_cost:.4f}")
     print("="*50)
 
     json.dump(generated_description, open("biography_{}_{}.json".format(agents, rounds), "w"))
-
